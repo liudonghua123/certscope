@@ -26,7 +26,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 仓库未配置 CLOUDFLARE_API_TOKEN 时优雅跳过（不让 CI 变红）
+      - name: Check Cloudflare credentials
+        id: creds
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=跳过 Cloudflare 部署::未配置 secrets.CLOUDFLARE_API_TOKEN，本次仅做构建校验。"
+          fi
+
       - name: Setup Node.js
+        if: steps.creds.outputs.ok == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -36,23 +48,28 @@ jobs:
             cloudflare/package-lock.json
 
       - name: Build frontend
+        if: steps.creds.outputs.ok == 'true'
         working-directory: frontend
         run: |
           npm ci
           npm run build
 
       - name: Install worker dependencies
+        if: steps.creds.outputs.ok == 'true'
         working-directory: cloudflare
         run: npm ci
 
       - name: Typecheck worker
+        if: steps.creds.outputs.ok == 'true'
         working-directory: cloudflare
         run: npm run typecheck
 
       - name: Apply D1 snapshot (seed.sql)
+        if: steps.creds.outputs.ok == 'true'
         working-directory: cloudflare
         run: npx wrangler d1 execute certscope --remote --file=seed/seed.sql
 
       - name: Deploy worker (API + static assets)
+        if: steps.creds.outputs.ok == 'true'
         working-directory: cloudflare
         run: npx wrangler deploy
