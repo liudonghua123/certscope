@@ -1,0 +1,21 @@
+{
+  "name": "certscope-cloudflare",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cloudflare Workers + D1 版本：静态前端（Workers Assets）+ 只读快照 API（D1）",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "seed:local": "wrangler d1 execute certscope --local --file=seed/seed.sql",
+    "seed:remote": "wrangler d1 execute certscope --remote --file=seed/seed.sql",
+    "publish": "npm run seed:remote && npm run deploy",
+    "typecheck": "tsc --noEmit",
+    "snapshot": "cd ../backend && python -m app.publish --out ../cloudflare/seed"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261225.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.177.0"
+  }
+}

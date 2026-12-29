@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+backend/data/*.db
+backend/data/*.db-*
+backend/data/*.log
+
+# Node
+frontend/node_modules/
+frontend/dist/
+cloudflare/node_modules/
+cloudflare/.wrangler/
+.wrangler/
+
+# 日志与本地临时
+*.log
+.shots/
+*.local
+.env
+.env.*
+
+# 工作区私有记录
+.workbuddy/

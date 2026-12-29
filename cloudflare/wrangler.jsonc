@@ -1,0 +1,26 @@
+{
+  // CertScope · Cloudflare 部署配置
+  // 一个 Worker 同时承担：静态前端（Workers Assets）+ /api/* 只读快照接口（D1）
+  // 首次部署前请把 d1_databases[0].database_id 换成 `wrangler d1 create certscope` 返回的真实 ID
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "certscope",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "certscope",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

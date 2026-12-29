@@ -1,0 +1,10 @@
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.db binary
+cloudflare/seed/seed.sql -diff linguist-generated=true
+cloudflare/seed/seed.sql text eol=lf
