@@ -11,6 +11,9 @@
 | 本地 / 自托管 | FastAPI + SQLite（`backend/`） | 浏览 + **实时重新扫描** + 导出 |
 | Cloudflare | Workers + D1 + Workers Assets（`cloudflare/`） | 浏览 + 导出；数据为发布时刻的**只读快照**，线上不握手 |
 
+> 线上地址（Cloudflare Workers，只读快照）：<https://certscope.liudonghua.workers.dev>  
+> 仓库：<https://github.com/liudonghua123/certscope>
+
 ![总览](docs/screenshot-full.png)
 
 | 高校名录与筛选 | 证书档案抽屉 | 重新扫描 |
@@ -191,6 +194,10 @@ Cloudflare 版本覆盖除 `POST /api/scan`、`/api/docs` 之外的全部路由�
 ## 10. 部署到 Cloudflare（Workers + D1）
 
 **架构**：一个名为 `certscope` 的 Worker 同时托管前端静态资源（Workers Assets）与 `/api/*`（D1）。
+
+已部署实例：<https://certscope.liudonghua.workers.dev>（D1 库 `certscope`，区域 APAC）。
+
+> 提示：`*.workers.dev` 在中国大陆网络下存在 DNS 污染，直连往往超时；绑定自有域名（`wrangler.jsonc` 的 `routes`）或在可正常访问 `workers.dev` 的网络下打开即可。
 
 ```
 浏览器 ──► Worker
