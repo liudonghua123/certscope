@@ -9,9 +9,12 @@ type Props = {
   scanRunning: boolean;
   /** 线上只读快照（Cloudflare 部署） */
   readonly?: boolean;
+  /** 时间机器：正在回放的历史日期，空串表示最新 */
+  snapshotDate?: string;
+  snapshotCount?: number;
 };
 
-export default function Masthead({ meta, overview, insights, onRescan, scanRunning, readonly = false }: Props) {
+export default function Masthead({ meta, overview, insights, onRescan, scanRunning, readonly = false, snapshotDate = '', snapshotCount = 0 }: Props) {
   const k = overview.kpis;
   const scan = overview.scan;
   const freeTop = overview.providers.find((p: any) => p.is_free);
@@ -81,6 +84,7 @@ export default function Masthead({ meta, overview, insights, onRescan, scanRunni
             我们对 {fmtInt(k.total)} 所高校的官网首页逐一发起真实的 TLS 握手，读取每一张证书——
             它由谁签发、何时到期、验证了什么身份、又替哪些域名兜底。以下是一份关于中国高校
             HTTPS 信任基础设施的{readonly ? '观测切片（线上为发布时刻的只读快照）。' : '实时切片。'}
+            {snapshotDate && <> 当前正通过「时间机器」回放 <b>{snapshotDate}</b> 的快照（共 {snapshotCount} 天可回溯）。</>}
           </p>
           <div className="masthead-actions">
             <a className="btn btn-dark" href="#directory">

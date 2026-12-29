@@ -9,9 +9,13 @@
     "deploy": "wrangler deploy",
     "seed:local": "wrangler d1 execute certscope --local --file=seed/seed.sql",
     "seed:remote": "wrangler d1 execute certscope --remote --file=seed/seed.sql",
+    "seed:full": "wrangler d1 execute certscope --remote --file=seed/full.sql",
     "publish": "npm run seed:remote && npm run deploy",
     "typecheck": "tsc --noEmit",
-    "snapshot": "cd ../backend && python -m app.publish --out ../cloudflare/seed"
+    "snapshot": "cd ../backend && python -m app.publish --out ../cloudflare/seed",
+    "snapshot:all": "cd ../backend && python -m app.publish --all",
+    "daily": "cd ../backend && python -m app.daily",
+    "daily:local": "cd ../backend && python -m app.daily --local-only"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261225.1",

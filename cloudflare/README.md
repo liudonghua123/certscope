@@ -4,7 +4,8 @@
 
 ```
 浏览器 ──► Worker "certscope"
-             ├─ /api/*  ──► D1（docs / universities / details 三张表，由 publish.py 灌入）
+             ├─ /api/*  ──► D1（docs / universities / details / snapshots 四张表，由 publish.py 灌入，按 date 分区）
+             │                ?date=YYYY-MM-DD 回放当日快照；不带 date 取最新一天
              └─ 其他路径 ──► Workers Assets（../frontend/dist，SPA 回退 index.html）
 ```
 
@@ -15,13 +16,16 @@ TLS 握手采集需要真实的外网 socket 与几十秒的并发执行，Worke
 
 | 阶段 | 运行位置 | 命令 |
 | --- | --- | --- |
-| 采集 | 本地（Python） | `python -m app.scanner` |
-| 聚合 + 打包 | 本地（Python，复用 FastAPI 同一套 `analytics`） | `python -m app.publish` → `cloudflare/seed/seed.sql` |
+| 采集 | 本地（Python，幂等） | `python -m app.scanner --daily`（当天已有快照则跳过） |
+| 聚合 + 打包 | 本地（Python，复用 FastAPI 同一套 `analytics`） | `python -m app.publish` → `cloudflare/seed/seed.sql`（当日增量） |
 | 存储 | Cloudflare D1 | `npm run seed:remote` |
 | 服务 | Cloudflare Workers + Assets | `npm run deploy` |
 
 聚合结果（overview / insights / sans / providers / history / meta）在导出时算好，Worker 只做名录的筛选、排序、分页与 CSV 导出 —— 逻辑逐行移植自 `backend/app/analytics.py`，已用 20+ 组查询与 6 组 CSV 和 FastAPI 做了逐字段对比，结果一致。
 线上 `POST /api/scan` 返回 `501` 并附带说明，`/api/scan/status` 带 `readonly: true`，前端据此把"重新扫描"入口改为只读快照说明。
+
+每天一次幂等采集后，`seed.sql` 只覆盖当天那一份数据（`DELETE` 当天行 + `INSERT OR REPLACE`），历史日期原样保留；
+`full.sql`（`python -m app.publish --all` 生成）含 `DROP TABLE`，仅用于首次部署或 schema 迁移。
 
 ## 目录
 
@@ -31,8 +35,10 @@ cloudflare/
 │  ├─ index.ts     Worker 入口：路由、缓存、D1 读取、文档分块重组
 │  └─ query.ts     名录筛选/排序/分页、slim 投影、CSV 渲染（移植自 analytics.py）
 ├─ seed/
-│  ├─ seed.sql     由 backend/app/publish.py 生成，含 DDL 与全部数据
-│  └─ snapshot.json 快照元信息（扫描编号、时间、样本数）
+│  ├─ seed.sql       增量种子：只含最新一天，INSERT OR REPLACE，可反复灌入
+│  ├─ full.sql       全量种子（本地生成、不入库）：含 DROP TABLE 与所有历史日期
+│  ├─ snapshot.json  最新快照元信息（扫描编号、时间、样本数）
+│  └─ manifest.json  导出清单（可用日期 / 已导出日期 / 模式）
 ├─ wrangler.jsonc  Worker + Assets + D1 绑定
 ├─ package.json
 └─ tsconfig.json
@@ -49,23 +55,31 @@ cd ../cloudflare && npm install
 npx wrangler d1 create certscope                 # 1) 建库，记下返回的 database_id
 #    把 database_id 填进 wrangler.jsonc 的 d1_databases[0].database_id
 
-npm run seed:remote                              # 2) 灌入快照（约 2 MB SQL）
-npm run deploy                                   # 3) 发布，得到 https://certscope.<子域>.workers.dev
+cd ../backend && python -m app.publish --all    # 2) 生成 seed/full.sql（全部历史日期）
+cd ../cloudflare && npm run seed:full             # 3) 建 4 张表并灌入（约 2 MB/天）
+npm run deploy                                   # 4) 发布，得到 https://certscope.<子域>.workers.dev
 ```
 
-## 更新数据（重新采集后发布）
+## 每日更新（幂等，推荐）
 
 ```bash
-cd backend
-python -m app.scanner                            # 重新握手采集，写入本地 SQLite
-python -m app.publish                            # 重新生成 cloudflare/seed/seed.sql（聚合口径与本地一致）
-
-cd ../cloudflare
-npm run seed:remote                              # 覆盖线上 D1 快照
-npm run deploy                                   # 发布（前端未变时其实只需 seed；保险起见一起跑）
+cd backend && python -m app.daily     # 或 cd cloudflare && npm run daily
 ```
 
-> 只更新数据、不改前端时，也可以只执行 `npm run seed:remote`，Worker 内存缓存 TTL 为 5 分钟。
+`app.daily` 检查当天（GMT+8）是否已有完成快照：有则打印「跳过」直接退出，不做任何发布或提交；
+没有则采集 → `app.publish` → `npm run seed:remote` → `npm run deploy` → 提交并推送 `seed.sql`。
+`--force` 强制重扫、`--local-only` 只采集与导出、`--no-git` 不提交。
+本机 WorkBuddy 自动化每天 09:00 调用它；GitHub Actions 另有每天 UTC 01:00 的 cron 作为云端兜底发布。
+
+手动更新已有数据（不重新采集）时也可以只执行 `npm run seed:remote`：它是 `INSERT OR REPLACE`，
+只覆盖当天那一份，历史日期不动；Worker 内存缓存 TTL 为 5 分钟，`/api/snapshots` 索引缓存 30 秒。
+
+## 时间机器
+
+D1 的四张表都带 `date` 列（GMT+8 自然日）。`/api/snapshots` 返回全部可回溯日期，
+所有数据接口接受 `?date=YYYY-MM-DD` 回放当日快照；不存在返回 404。前端顶栏的日期选择器会统一带上该参数，
+并显示「历史快照 · 日期」与「回到最新」。相对指标（剩余天数、到期分桶）以该次扫描完成时刻为基准，
+因此回放历史时数字不会随访问时间漂移。每天的快照约 2.2 MB SQL，D1 免费额度 5 GB 可存约 2000 天。
 
 ## 本地调试（不需要 Cloudflare 账号）
 
@@ -84,14 +98,16 @@ npm run dev                                      # http://127.0.0.1:8787 ，静�
 | --- | --- | --- |
 | `GET /api/health` | ✅ | ✅（多 `mode: "snapshot"`） |
 | `GET /api/meta` `/api/overview` `/api/insights` `/api/sans` `/api/providers` `/api/history` | ✅ | ✅ 同一份 JSON |
+| `GET /api/snapshots`（可用观测日期） | ✅ | ✅ |
 | `GET /api/universities`（全部筛选/排序/分页参数） | ✅ | ✅ 逐字段一致 |
 | `GET /api/universities/{id}`（含证书链、历史） | ✅ | ✅ 逐字段一致 |
 | `GET /api/export.csv`（34 列，BOM + CRLF） | ✅ | ✅ 逐字节一致 |
 | `GET /api/scan/status` | ✅ | ✅ 只读：`readonly: true` |
 | `POST /api/scan` | ✅ 202 后台扫描 | ❌ 501 + 说明 |
 | `/api/docs` `/api/openapi.json` | ✅ | ❌（未移植 Swagger UI） |
+| 任意接口 `?date=YYYY-MM-DD` | ✅ | ✅ 同一份当日快照 |
 
 ## 成本提示
 
-- Workers 免费计划：10 万次请求/天；D1 免费计划：5 GB 存储、500 万次读/天。本项目数据约 3 MB，单页首屏 6–7 个 API 请求，完全在免费额度内。
+- Workers 免费计划：10 万次请求/天；D1 免费计划：5 GB 存储、500 万次读/天。单日快照约 3 MB（SQL 约 2.2 MB），每天累积约 1 GB/年以内，单页首屏 6–7 个 API 请求，完全在免费额度内。
 - 每个 API 响应都带 `cache-control`，聚合文档在 isolate 内有 5 分钟内存缓存，`/api/universities` 的响应可被边缘缓存 30 秒。

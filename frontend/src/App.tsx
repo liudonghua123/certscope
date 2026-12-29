@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowUp, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
-import { api, UniversityFilters } from './api';
+import { AlertTriangle, ArrowUp, CalendarClock, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
+import { api, setSnapshotDate, UniversityFilters } from './api';
 import DetailDrawer from './DetailDrawer';
 import Directory from './Directory';
 import Findings from './Findings';
@@ -11,7 +11,7 @@ import {
 } from './Sections';
 import { fmtDateTime, fmtInt } from './format';
 
-type Phase = 'confirm' | 'running' | 'done' | 'error';
+type Phase = 'confirm' | 'running' | 'done' | 'error' | 'skipped';
 
 const NAV = [
   { id: 'findings', label: '核心发现' },
@@ -29,6 +29,11 @@ export default function App() {
   const [overview, setOverview] = useState<any>(null);
   const [insights, setInsights] = useState<any>(null);
   const [sans, setSans] = useState<any>(null);
+  const [snapshots, setSnapshots] = useState<any>(null);
+  /** 时间机器当前回放的日期；空串 = 最新一天 */
+  const [dateKey, setDateKey] = useState('');
+  const [dateLoading, setDateLoading] = useState(false);
+  const [skippedInfo, setSkippedInfo] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [fatal, setFatal] = useState('');
 
@@ -45,12 +50,13 @@ export default function App() {
   const seenRunning = useRef(false);
 
   const loadAll = useCallback(async () => {
-    const [m, o, i, s] = await Promise.all([api.meta(), api.overview(), api.insights(), api.sans()]);
+    const [m, o, i, s, sn] = await Promise.all([api.meta(), api.overview(), api.insights(), api.sans(), api.snapshots()]);
     if (o?.empty) throw new Error('数据库中尚无扫描结果，请先在后端执行一次扫描。');
     setMeta(m);
     setOverview(o);
     setInsights(i);
     setSans(s);
+    setSnapshots(sn);
     setFatal('');
   }, []);
 
@@ -120,6 +126,22 @@ export default function App() {
   const openDetail = useCallback((id: number) => setDetailId(id), []);
   const closeDetail = useCallback(() => setDetailId(null), []);
 
+  /** 时间机器：切换观测日期，重新加载全部聚合数据并让名录按新日期重挂载。 */
+  const changeDate = useCallback(async (date: string) => {
+    if (dateLoading || date === dateKey) return;
+    setDateLoading(true);
+    setSnapshotDate(date);
+    setDateKey(date);
+    setDetailId(null);
+    try {
+      await loadAll();
+    } catch (e: any) {
+      setFatal(e?.message || '切换观测日期失败');
+    } finally {
+      setDateLoading(false);
+    }
+  }, [dateLoading, dateKey, loadAll]);
+
   const openRescan = () => {
     if (status?.running) {
       seenRunning.current = true;
@@ -133,17 +155,24 @@ export default function App() {
     }
   };
 
-  const beginScan = async () => {
+  const beginScan = async (force = false) => {
     setScanError('');
+    setSkippedInfo(null);
     prevScanId.current = status?.id ?? meta?.scan?.id ?? null;
     seenRunning.current = false;
     setProgress({
       id: prevScanId.current, done: 0, total: overview?.kpis?.total ?? meta?.total_universities ?? 0,
       succeeded: 0, failed: 0,
     });
-    setPhase('running');
     try {
-      await api.startScan();
+      const res = await api.startScan(force);
+      if (!res.started && res.skipped) {
+        // 当天已有观测数据：默认不重复采集，用户可选择强制刷新
+        setSkippedInfo(res);
+        setPhase('skipped');
+        return;
+      }
+      setPhase('running');
     } catch (e: any) {
       setScanError(e?.message || '启动扫描失败');
       setPhase('error');
@@ -225,10 +254,34 @@ export default function App() {
             ))}
           </nav>
           <div className="topbar-right">
+            {snapshots && snapshots.count > 0 && (
+              <div className={`time-machine${dateKey ? ' is-past' : ''}`} title="时间机器：按天回放历史观测快照（GMT+8 自然日）">
+                <CalendarClock size={14} />
+                <select
+                  aria-label="观测日期"
+                  value={dateKey || snapshots.latest}
+                  onChange={(e) => changeDate(e.target.value === snapshots.latest ? '' : e.target.value)}
+                  disabled={dateLoading}
+                >
+                  {snapshots.dates.map((s: any) => (
+                    <option key={s.date} value={s.date}>
+                      {s.date}{s.date === snapshots.today ? ' · 今天' : ''}
+                    </option>
+                  ))}
+                </select>
+                {dateKey && (
+                  <button className="tm-latest" onClick={() => changeDate('')} disabled={dateLoading}>
+                    回到最新
+                  </button>
+                )}
+              </div>
+            )}
             {overview && (
               <span className="live-tag" title="最近一次扫描完成时间">
                 <i className={scanning ? 'pulse' : ''} />
-                {scanning ? `扫描中 ${progress?.done ?? 0}/${progress?.total ?? ''}` : `数据截至 ${fmtDateTime(overview.scan.finished_at).slice(5)}`}
+                {dateKey
+                  ? `历史快照 · ${dateKey}`
+                  : scanning ? `扫描中 ${progress?.done ?? 0}/${progress?.total ?? ''}` : `数据截至 ${fmtDateTime(overview.scan.finished_at).slice(5)}`}
               </span>
             )}
             <button className="btn btn-sm btn-ink" onClick={openRescan} disabled={scanning}>
@@ -267,7 +320,7 @@ export default function App() {
 
       {!loading && !fatal && meta && overview && insights && sans && (
         <main className="page">
-          <Masthead meta={meta} overview={overview} insights={insights} onRescan={openRescan} scanRunning={scanning} readonly={readonly} />
+          <Masthead meta={meta} overview={overview} insights={insights} onRescan={openRescan} scanRunning={scanning} readonly={readonly} snapshotDate={dateKey} snapshotCount={snapshots?.count ?? 0} />
           <Findings insights={insights} onExplore={handleExplore} />
           <EcosystemSection overview={overview} insights={insights} onExplore={handleExplore} />
           <ProviderSection overview={overview} insights={insights} onExplore={handleExplore} />
@@ -275,7 +328,7 @@ export default function App() {
           <SanSection overview={overview} sans={sans} insights={insights} onExplore={handleExplore} onOpenDetail={openDetail} />
           <TrustSection overview={overview} onExplore={handleExplore} />
           <ProvinceSection overview={overview} insights={insights} onExplore={handleExplore} />
-          <Directory meta={meta} preset={preset} onOpenDetail={openDetail} />
+          <Directory key={dateKey || 'latest'} meta={meta} preset={preset} onOpenDetail={openDetail} />
 
           <footer id="methodology" className="methodology">
             <div className="method-head">
@@ -288,6 +341,7 @@ export default function App() {
                 {readonly
                   ? '当前访问的是部署在 Cloudflare 上的只读快照：聚合结果在发布时刻由本地采集器一次算好，线上不执行扫描；重新采集请在本地运行 CLI 后重新发布。'
                   : '点击右上角“重新扫描”即可在数十秒后得到一份全新的观测切片。'}
+                {dateKey && ` 当前正回放 ${dateKey} 的历史快照，所有指标均以那次扫描完成时刻为基准。`}
               </p>
             </div>
             <div className="method-grid">
@@ -339,6 +393,15 @@ export default function App() {
                   单次扫描的失败样本会保留在名录中，不计入比例统计。
                 </p>
               </div>
+              <div>
+                <span>07</span>
+                <h4>时间机器与每日更新</h4>
+                <p>
+                  每次完成的扫描按 GMT+8 自然日归档成一份观测快照，一天取最后一次。顶部「时间机器」可回放任意历史日期，
+                  相对指标（剩余天数、到期分桶）一律以该次扫描完成时刻计算。每日定时任务调用 <code>--daily</code>：
+                  当天已有快照就跳过，不重复采集；也可在弹窗中显式选择强制刷新。线上 D1 按日期分区保存全部快照。
+                </p>
+              </div>
             </div>
             <div className="footer-bar">
               <span className="footer-brand">CertScope · 中国高校官网证书观测台</span>
@@ -367,6 +430,7 @@ export default function App() {
         onClose={closeScan}
         readonly={readonly}
         snapshotNote={status?.note}
+        skippedInfo={skippedInfo}
       />
     </div>
   );

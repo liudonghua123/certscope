@@ -21,3 +21,6 @@ cloudflare/.wrangler/
 
 # 工作区私有记录
 .workbuddy/
+
+# 全量种子为本地生成物（首次部署 / schema 迁移用），不入库
+cloudflare/seed/full.sql

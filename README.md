@@ -28,7 +28,9 @@
 - **采集方式**：不依赖任何第三方证书数据库或历史快照，直接握手读取叶证书与证书链（详见 §4）。
 - **八个板块**：核心发现 → 证书生态 → 签发机构 → 到期雷达 → SAN 图谱 → 信任协议 → 地域观察 → 高校名录，页脚附口径说明。
 - **可下钻**：图表柱条 / 列表行 / 卡片数字点击后跳到名录并自动带上筛选条件；任意一行 / 任意到期告警可打开证书档案抽屉（有效期进度、体检徽章、SAN chips、完整证书链、历次扫描记录）。
-- **可重采**：页面右上角「重新扫描」在后台线程跑一轮新扫描（进度弹窗实时显示进度与成败数），完成后看板、图表、名录自动刷新。
+- **可重采**：页面右上角「重新扫描」在后台线程跑一轮新扫描（进度弹窗实时显示进度与成败数），完成后看板、图表、名录自动刷新；当天已有数据时默认跳过，可显式强制刷新。
+- **时间机器**：顶栏日期选择器可按天回放历史观测快照，聚合、名录、详情与导出全部按所选日期回放；相对指标以那次扫描完成时刻为基准。
+- **每日更新**：定时任务每天跑一次幂等采集与发布，当天已有完成快照就跳过，历史快照按日累积。
 - **可导出**：当前筛选条件下的高校明细一键导出 CSV（34 列，UTF-8 BOM，Excel 直接打开）。
 - **响应式**：1440 / 1280 / 1024 / 768 / 390 五档视口均无横向溢出。
 
@@ -41,10 +43,11 @@
 │  │  ├─ config.py      路径与扫描参数（并发 24、超时 8s、端口 443；支持 CERTSCOPE_DB 覆盖数据库路径）
 │  │  ├─ classifier.py  签发机构规则表、商业/免费归类、验证级别推断、主域计算、到期与有效期分桶
 │  │  ├─ scanner.py     TLS 握手采集、证书解析、TLS 1.3 探测、信任链校验、并发编排、CLI
-│  │  ├─ db.py          SQLite（WAL）建表、高校名单载入、最新扫描结果读取
-│  │  ├─ analytics.py   KPI、分布、机构榜、层次/地域对比、洞察卡片、名录查询、证书详情与历史
-│  │  ├─ main.py        FastAPI 路由、CORS、CSV 导出、静态托管 frontend/dist
-│  │  └─ publish.py     导出 Cloudflare D1 种子数据（复用 analytics 同一套口径）
+│  │  ├─ db.py          SQLite（WAL）建表、名单载入、按 GMT+8 自然日归档的日快照列表
+│  │  ├─ analytics.py   KPI、分布、机构榜、层次/地域对比、洞察卡片、名录查询、证书详情与历史（支持指定观测日期）
+│  │  ├─ main.py        FastAPI 路由（全部支持 ?date=）、CORS、CSV 导出、静态托管 frontend/dist
+│  │  ├─ publish.py     把每日快照导出为 D1 种子（增量 seed.sql / 全量 full.sql）
+│  │  └─ daily.py       每日定时更新编排：幂等采集 → 导出 → 灌 D1 → 部署 → 提交
 │  ├─ data/
 │  │  ├─ universities.csv   481 所高校名单（name, short_name, province, city, tier, category, domain）
 │  │  └─ certscope.db       扫描结果库（scans / results / universities 三张表）
@@ -52,20 +55,22 @@
 ├─ cloudflare/           Cloudflare 部署（Workers + D1 + Assets）
 │  ├─ src/index.ts       Worker 路由：聚合文档直接从 D1 读，名录/详情/CSV 现场计算
 │  ├─ src/query.ts       名录筛选、排序、分页、slim 投影、CSV 渲染（移植自 analytics.py）
-│  ├─ seed/seed.sql      由 publish.py 生成的 D1 种子（DDL + docs/universities/details 数据）
+│  ├─ seed/seed.sql      增量种子（只含最新一天，INSERT OR REPLACE，可反复灌入）
+│  ├─ seed/full.sql      全量种子（含 DROP TABLE，首次部署 / schema 迁移用，本地生成不入库）
 │  ├─ seed/snapshot.json 快照元信息（扫描编号、时间、样本数）
+│  ├─ seed/manifest.json 导出清单（可用日期、已导出日期、模式）
 │  ├─ wrangler.jsonc     Worker + Assets + D1 绑定
 │  └─ README.md          部署、更新、本地调试说明
-├─ .github/workflows/deploy-cloudflare.yml  推送到 main 自动发布到 Cloudflare
+├─ .github/workflows/deploy-cloudflare.yml  推送到 main 或每天 UTC 01:00 自动发布到 Cloudflare
 ├─ frontend/
 │  ├─ src/
-│  │  ├─ App.tsx         顶层状态、数据加载、导航高亮、扫描轮询、口径页脚
+│  │  ├─ App.tsx         顶层状态、时间机器、数据加载、导航高亮、扫描轮询、口径页脚
 │  │  ├─ Masthead.tsx    刊头：标题、印章、商业/免费比例条、6 个 KPI
 │  │  ├─ Findings.tsx    核心发现（4 张大结论卡 + 更多观察 + 地域速记）
 │  │  ├─ Sections.tsx    01–06 六个分析板块（均支持点击下钻）
 │  │  ├─ Directory.tsx   07 高校名录：搜索、9 项筛选、排序、分页、导出
 │  │  ├─ DetailDrawer.tsx 证书档案抽屉（含证书链与历史）
-│  │  ├─ ScanOverlay.tsx 重新扫描弹窗（确认 / 进行中 / 完成 / 失败）
+│  │  ├─ ScanOverlay.tsx 重新扫描弹窗（确认 / 今日已更新 / 进行中 / 完成 / 失败 / 只读快照）
 │  │  ├─ charts.ts       ECharts 配置（条形、堆叠条、环形、分布）
 │  │  ├─ EChart.tsx      ECharts 封装（ResizeObserver、点击回调）
 │  │  ├─ format.ts / api.ts / styles.css
@@ -119,7 +124,7 @@ Windows 下可直接双击 `start.bat`：会分别在新窗口启动后端与前
 3. **解析**：`cryptography.x509` 解析主体 / 签发者、有效期、公钥类型与位数、签名算法、序列号、SAN 扩展（仅 DNSName）、证书策略 OID。
 4. **TLS 1.3 探测**：另起一次 `minimum_version = maximum_version = TLSv1_3` 的握手，成功即记为支持。
 5. **信任校验**：用 `certifi` 根库 + 主机名校验再握手一次；失败时按异常文本归类为 `incomplete_chain`（未下发中间证书）/ `handshake_failed` / `expired` / `mismatch` / `untrusted`。
-6. **落库**：每次扫描写一行 `scans`，每所高校写一行 `results`（`UNIQUE(scan_id, university_id)`），始终以最新一轮完成的扫描作为看板数据源。
+6. **落库**：每次扫描写一行 `scans`，每所高校写一行 `results`（`UNIQUE(scan_id, university_id)`）。按完成时刻的 GMT+8 自然日归档，一天取最后一次完成的扫描作为该日的观测快照；看板默认展示最新一天。
 
 并发模型：`asyncio` 调度 + 线程池执行阻塞握手（默认 24 路、单次超时 8 秒），进度实时写回 `scans` 表，供前端轮询。
 
@@ -132,6 +137,11 @@ python -m app.scanner --workers 32 --timeout 6
 python -m app.scanner --limit 30          # 只扫前 30 所（调试用）
 python -m app.scanner --only pku.edu.cn,tsinghua.edu.cn
 python -m app.scanner --init-only         # 只建库并载入名单
+python -m app.scanner --daily            # 幂等每日扫描：当天已有快照则跳过（定时任务用）
+python -m app.scanner --daily --force    # 忽略当天快照，强制重新采集
+python -m app.daily                      # 完整每日流程：采集 + 导出 + 发布 + 提交
+python -m app.publish                   # 只导出最新一天的增量种子
+python -m app.publish --all             # 导出所有历史日期（生成 seed/full.sql）
 ```
 
 ## 5. 统计口径
@@ -151,6 +161,7 @@ python -m app.scanner --init-only         # 只建库并载入名单
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/health` | `{ok, version, has_data, universities}` |
+| GET | `/api/snapshots` | 时间机器：可用观测日期、`latest`、`today`、`count`、`updated_today` |
 | GET | `/api/meta` | 省份列表、层次、院校类型、筛选枚举、口径文本、最近扫描 |
 | GET | `/api/overview` | KPI、各类分布、机构榜、层次 / 地域对比、TLS / 公钥 / 签名统计 |
 | GET | `/api/insights` | 结论卡片、到期观察名单、跨主域案例、最大 SAN 证书、口径注记 |
@@ -160,10 +171,12 @@ python -m app.scanner --init-only         # 只建库并载入名单
 | GET | `/api/universities/{id}` | 单校证书档案（含证书链 `chain` 与历次扫描 `history`） |
 | GET | `/api/export.csv` | 按当前筛选导出 34 列 CSV |
 | GET | `/api/scan/status` | 当前 / 最近一次扫描状态与进度 |
-| POST | `/api/scan` | 触发后台扫描；已在运行返回 409 |
+| POST | `/api/scan` | 触发后台扫描；当天已有快照返回 `200 + skipped`（`?force=true` 强制）；已在运行返回 409 |
 | GET | `/api/history` | 历次扫描记录 |
 
-Cloudflare 版本覆盖除 `POST /api/scan`、`/api/docs` 之外的全部路由，返回结构逐字段一致；`POST /api/scan` 返回 `501` + 说明，`/api/scan/status` 带 `readonly: true`，前端自动把“重新扫描”入口切换为只读快照说明。
+**所有数据接口均支持 `?date=YYYY-MM-DD`**（GMT+8 自然日），不存在返回 404；不带 `date` 时使用最新一天。
+
+Cloudflare 版本覆盖除 `POST /api/scan`、`/api/docs` 之外的全部路由，D1 按 `date` 分区保存每一天，返回结构与本地 FastAPI 逐字段一致；`POST /api/scan` 返回 `501` + 说明，`/api/scan/status` 带 `readonly: true`，前端自动把“重新扫描”入口切换为只读快照说明。
 
 `flag` 取值：`wildcard`、`shared_san`、`expiring30`、`expired`、`untrusted`、`hostname_mismatch`、`ov_ev`、`ev`、`weak`、`no_tls13`、`multi_san`。
 
@@ -183,7 +196,7 @@ Cloudflare 版本覆盖除 `POST /api/scan`、`/api/docs` 之外的全部路由�
 - 观测点为**单机单网络出口**，结果反映「此刻从该网络看到的样子」；CDN 边缘节点、GeoDNS 可能让不同地区的证书略有差异。
 - 只握手**首页入口**（`www.<domain>` 优先），不含教务、邮件、VPN 等子域。
 - 商业 / 免费、国产 / 外资、DV / OV / EV 均按证书内容与签发者名称规则推断，非 CA 后台订单数据。
-- 剩余天数以扫描完成时刻为基准，随时间自然衰减；重新扫描即刷新。
+- 剩余天数以该次扫描完成时刻为基准，历史快照回放时不随时间漂移；重新扫描即产生新的一天。
 
 ## 9. 技术栈
 
@@ -201,14 +214,15 @@ Cloudflare 版本覆盖除 `POST /api/scan`、`/api/docs` 之外的全部路由�
 
 ```
 浏览器 ──► Worker
-            ├─ /api/*  ──► D1：docs（聚合 JSON，导出时由 Python 算好）
+            ├─ /api/*  ──► D1（全部按 date 分区）：docs（聚合 JSON，导出时由 Python 算好）
             │                   universities（481 行序列化结果）
             │                   details（每校证书链 + 历史）
+            │                   snapshots（可用日期索引，供 /api/snapshots 与 ?date= 校验）
             └─ 其他路径 ──► ../frontend/dist（SPA 回退 index.html）
 ```
 
 **为什么只读**：TLS 握手采集依赖真实外网 socket 与数十秒并发，不适合在 Worker 里跑。所以采集与聚合留在本地，
-`python -m app.publish` 复用 FastAPI 同一套 `analytics` 代码把最近一次扫描打成 `cloudflare/seed/seed.sql`，
+`python -m app.publish` 复用 FastAPI 同一套 `analytics` 代码把当日扫描打成 `cloudflare/seed/seed.sql`（增量，`INSERT OR REPLACE`，不覆盖历史日期），
 Worker 只负责读取、筛选、排序、分页与 CSV —— 与本地 FastAPI 的输出已逐字段核对一致。详见 [`cloudflare/README.md`](cloudflare/README.md)。
 
 ### 10.1 首次部署
@@ -220,25 +234,57 @@ cd frontend && npm install && npm run build      # 生成 frontend/dist
 cd ../cloudflare && npm install
 
 npx wrangler d1 create certscope                 # 把返回的 database_id 填进 wrangler.jsonc
-npm run seed:remote                              # 灌入 D1（seed/seed.sql，约 2 MB）
+cd ../backend && python -m app.publish --all    # 生成 seed/full.sql（全部历史日期）
+cd ../cloudflare && npm run seed:full           # 首次 / 迁移：重建 4 张表并灌入（约 2 MB/天）
 npm run deploy                                   # 发布 → https://certscope.<子域>.workers.dev
 ```
 
-### 10.2 更新数据
+### 10.2 每日更新（推荐，幂等）
 
 ```bash
-cd backend  && python -m app.scanner && python -m app.publish   # 重新采集并生成新 seed
-cd ../cloudflare && npm run seed:remote && npm run deploy        # 覆盖线上快照并发布
+cd backend && python -m app.daily      # 或在 cloudflare 目录运行 npm run daily
 ```
 
-### 10.3 本地调试（无需 Cloudflare 账号）
+`app.daily` 会检查当天（GMT+8）是否已有完成快照：有则直接退出，不采集、不发布、不提交；
+没有则依次执行 `run_scan` → `app.publish` → `wrangler d1 execute --remote` → `wrangler deploy` → `git commit && git push`。
+参数：`--force` 强制重扫、`--local-only` 只采集与导出、`--no-git` 不提交。
+只更新已有数据时也可手动：`cd cloudflare && npm run seed:remote`（增量覆盖当天那一份，历史日期不动）。
+
+### 10.3 时间机器
+
+D1 与本地 SQLite 都按 GMT+8 自然日归档观测快照。任意接口加 `?date=YYYY-MM-DD` 即回放那一天，
+前端顶栏的日期选择器会统一给所有请求带上该参数，并显示「历史快照 · 日期」与「回到最新」。
+云端不采集，因此线上可回溯的日期 = 已发布过的快照日期（`/api/snapshots`）。
+
+### 10.4 本地调试（无需 Cloudflare 账号）
 
 ```bash
 cd cloudflare && npm run seed:local && npm run dev               # http://127.0.0.1:8787
 ```
 
-### 10.4 持续部署
+### 10.5 持续部署与定时
 
-仓库在 `main` 分支收到 `frontend/**` 或 `cloudflare/**` 的推送（或手动 `workflow_dispatch`）时，
-`.github/workflows/deploy-cloudflare.yml` 会构建前端 → 类型检查 → `wrangler d1 execute --remote` 灌入快照 → `wrangler deploy`。
-在仓库 Secrets 里配置 `CLOUDFLARE_API_TOKEN`（以及可选的 `CLOUDFLARE_ACCOUNT_ID`）即可启用。
+`.github/workflows/deploy-cloudflare.yml` 在 `main` 分支收到 `frontend/**` 或 `cloudflare/**` 推送、手动 `workflow_dispatch`，
+以及**每天 UTC 01:00（北京时间 09:00）的 cron** 时运行：构建前端 → 类型检查 → `wrangler d1 execute --remote` 灌入仓库里最新的 `seed.sql` → `wrangler deploy`。
+在仓库 Secrets 里配置 `CLOUDFLARE_API_TOKEN`（以及可选的 `CLOUDFLARE_ACCOUNT_ID`）即可启用；未配置时优雅跳过，CI 不变红。
+
+本机另有一条 WorkBuddy 每日 09:00 自动化，调用 `python -m app.daily` 完成采集与发布（含幂等跳过），
+是数据更新的主链路；GitHub Actions 的 cron 是云端兜底发布。
+
+
+## 11. 时间机器与幂等每日更新（速查）
+
+| 想做什么 | 命令 / 操作 |
+| --- | --- |
+| 查看某天的观测 | 顶栏「时间机器」选日期，或 `curl ".../api/overview?date=2026-12-29"` |
+| 列出可回溯日期 | `GET /api/snapshots` |
+| 回到最新 | 顶栏「回到最新」，或不带 `date` 请求 |
+| 每天定时更新 | WorkBuddy 自动化（每天 09:00）+ GitHub Actions cron（UTC 01:00） |
+| 手动跑一次（幂等） | `cd backend && python -m app.daily` |
+| 当天已有数据仍要刷新 | `python -m app.daily --force` |
+| 只采集不发布 | `python -m app.daily --local-only` |
+| 首次部署 / schema 迁移 | `python -m app.publish --all` → `cd cloudflare && npm run seed:full` |
+
+**幂等规则**：以 GMT+8 自然日为界，当天只要存在一次 `status = completed` 的扫描就视为已更新，
+`scanner --daily`、`app.daily`、`POST /api/scan` 全部默认跳过；只有 `--force` / `?force=true` / 弹窗里的
+「仍然强制重扫」会重新握手。一天内多次扫描时，该日快照取最后一次完成的批次，历史扫描记录仍完整保留。

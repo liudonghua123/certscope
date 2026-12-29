@@ -1,5 +1,19 @@
 const API_BASE = (import.meta as any).env?.VITE_API_BASE ?? '';
 
+/** 时间机器：当前回放的观测日期（GMT+8）；空串表示最新一天。所有请求自动携带。 */
+let snapshotDate = '';
+export function setSnapshotDate(date: string): void {
+  snapshotDate = date;
+}
+export function getSnapshotDate(): string {
+  return snapshotDate;
+}
+
+function withDate(path: string): string {
+  if (!snapshotDate) return path;
+  return `${path}${path.includes('?') ? '&' : '?'}date=${encodeURIComponent(snapshotDate)}`;
+}
+
 export type UniversityFilters = {
   search?: string;
   province?: string;
@@ -27,7 +41,7 @@ function qs(params: Record<string, any> | undefined): string {
 }
 
 async function getJSON<T = any>(path: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, { headers: { Accept: 'application/json' } });
+  const res = await fetch(`${API_BASE}${withDate(path)}`, { headers: { Accept: 'application/json' } });
   if (!res.ok) {
     let detail = `请求失败（HTTP ${res.status}）`;
     try {
@@ -42,30 +56,30 @@ async function getJSON<T = any>(path: string): Promise<T> {
 }
 
 export const api = {
+  snapshots: () => getJSON('/api/snapshots'),
   meta: () => getJSON('/api/meta'),
   overview: () => getJSON('/api/overview'),
   insights: () => getJSON('/api/insights'),
   sans: () => getJSON('/api/sans'),
   history: () => getJSON('/api/history'),
   scanStatus: () => getJSON('/api/scan/status'),
-  startScan: async (): Promise<{ started: boolean }> => {
-    const res = await fetch(`${API_BASE}/api/scan`, { method: 'POST' });
+  startScan: async (force = false): Promise<{ started: boolean; skipped?: boolean; reason?: string; date?: string; message?: string }> => {
+    const res = await fetch(`${API_BASE}/api/scan${force ? '?force=true' : ''}`, { method: 'POST' });
     if (res.status === 409) throw new Error('已有扫描任务在运行');
-    if (!res.ok) {
-      // 线上只读快照（Cloudflare 部署）返回 501 + detail 说明，优先展示后端给的原因
-      let detail = `启动扫描失败（HTTP ${res.status}）`;
-      try {
-        const body = await res.json();
-        if (body?.detail) detail = String(body.detail);
-      } catch {
-        /* 非 JSON 响应时沿用默认文案 */
-      }
-      throw new Error(detail);
+    let body: any = {};
+    try {
+      body = await res.json();
+    } catch {
+      /* 非 JSON 响应 */
     }
-    return res.json();
+    // 当天已有快照时后端返回 200 + skipped，前端据此展示说明而不是进入扫描进度
+    if (!res.ok || (body && body.started === false && !body.skipped)) {
+      throw new Error(String(body?.detail || `启动扫描失败（HTTP ${res.status}）`));
+    }
+    return body;
   },
   universities: (filters: UniversityFilters) => getJSON(`/api/universities${qs(filters as Record<string, any>)}`),
   university: (id: number) => getJSON(`/api/universities/${id}`),
   exportUrl: (filters: UniversityFilters) =>
-    `${API_BASE}/api/export.csv${qs({ ...(filters as Record<string, any>), page: undefined, page_size: undefined })}`,
+    withDate(`${API_BASE}/api/export.csv${qs({ ...(filters as Record<string, any>), page: undefined, page_size: undefined })}`),
 };

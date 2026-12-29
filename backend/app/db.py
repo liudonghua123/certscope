@@ -3,9 +3,25 @@ from __future__ import annotations
 
 import csv
 import sqlite3
+from datetime import timedelta, timezone
 from pathlib import Path
 
+from .classifier import parse_dt
 from .config import DB_PATH, UNIVERSITIES_CSV
+
+# 观测日历统一使用 GMT+8（中国标准时间）：一天的边界按北京时间 00:00 划分
+LOCAL_TZ = timezone(timedelta(hours=8))
+
+
+def local_date(value: str | None) -> str | None:
+    """把 UTC ISO 时间戳换算成 GMT+8 的自然日 YYYY-MM-DD。"""
+    dt = parse_dt(value)
+    return dt.astimezone(LOCAL_TZ).date().isoformat() if dt else None
+
+
+def today() -> str:
+    from datetime import datetime
+    return datetime.now(LOCAL_TZ).date().isoformat()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS universities (
@@ -148,7 +164,7 @@ def load_universities(conn: sqlite3.Connection, csv_path: Path | None = None) ->
 
 def latest_completed_scan(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT * FROM scans WHERE status = 'completed' ORDER BY id DESC LIMIT 1"
+        "SELECT * FROM scans WHERE status = 'completed' ORDER BY finished_at DESC, id DESC LIMIT 1"
     ).fetchone()
 
 
@@ -156,9 +172,16 @@ def latest_scan(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 1").fetchone()
 
 
-def load_latest_rows(conn: sqlite3.Connection) -> tuple[sqlite3.Row | None, list[sqlite3.Row]]:
-    """返回最近一次完成的扫描及全部结果（与高校信息连接）。"""
-    scan = latest_completed_scan(conn)
+def load_latest_rows(conn: sqlite3.Connection, scan_id: int | None = None) -> tuple[sqlite3.Row | None, list[sqlite3.Row]]:
+    """返回一次已完成扫描及全部结果（与高校信息连接）。
+
+    scan_id 指定时读取那一次扫描（时间机器），否则取最近一次完成的扫描。
+    """
+    scan = (
+        conn.execute("SELECT * FROM scans WHERE id = ? AND status = 'completed'", (scan_id,)).fetchone()
+        if scan_id is not None
+        else latest_completed_scan(conn)
+    )
     if scan is None:
         return None, []
     rows = conn.execute(
@@ -173,3 +196,49 @@ def load_latest_rows(conn: sqlite3.Connection) -> tuple[sqlite3.Row | None, list
         (scan["id"],),
     ).fetchall()
     return scan, rows
+
+
+def list_snapshots(conn: sqlite3.Connection) -> list[dict]:
+    """按 GMT+8 自然日汇总已完成扫描：一天取最后一次完成的扫描，按日期倒序。
+
+    「时间机器」的可用日期即由此产生 —— 数据完全来自真实扫描，不合成历史。
+    """
+    scans = conn.execute(
+        "SELECT * FROM scans WHERE status = 'completed' AND finished_at IS NOT NULL ORDER BY id DESC"
+    ).fetchall()
+    seen: set[str] = set()
+    out: list[dict] = []
+    for s in scans:
+        date = local_date(s["finished_at"])
+        if not date or date in seen:
+            continue
+        seen.add(date)
+        out.append({
+            "date": date,
+            "scan_id": s["id"],
+            "started_at": s["started_at"],
+            "finished_at": s["finished_at"],
+            "succeeded": s["succeeded"] or 0,
+            "failed": s["failed"] or 0,
+            "total": s["total"] or 0,
+            "duration_ms": s["duration_ms"],
+            "trigger": s["trigger"],
+        })
+    # 按自然日倒序（真实数据里 id 与完成时刻同序；显式排序可兼容导入/回补的乱序批次）
+    out.sort(key=lambda x: x["date"], reverse=True)
+    return out
+
+
+def scan_for_date(conn: sqlite3.Connection, date: str) -> dict | None:
+    return next((s for s in list_snapshots(conn) if s["date"] == date), None)
+
+
+def snapshot_payload(conn: sqlite3.Connection) -> dict:
+    snaps = list_snapshots(conn)
+    return {
+        "latest": snaps[0]["date"] if snaps else None,
+        "today": today(),
+        "dates": snaps,
+        "count": len(snaps),
+        "updated_today": any(s["date"] == today() for s in snaps),
+    }

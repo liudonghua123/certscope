@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, Clock3, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { durationText, fmtDateTime, fmtInt } from './format';
 
-type Phase = 'confirm' | 'running' | 'done' | 'error';
+type Phase = 'confirm' | 'running' | 'done' | 'error' | 'skipped';
 
 type Props = {
   open: boolean;
@@ -10,14 +10,16 @@ type Props = {
   errorMsg?: string;
   totalUniversities: number;
   lastScan?: any;
-  onConfirm: () => void;
+  onConfirm: (force?: boolean) => void;
   onClose: () => void;
   /** 线上只读快照（Cloudflare 部署）：不提供网页重扫 */
   readonly?: boolean;
   snapshotNote?: string;
+  /** 当天已有快照被跳过时，后端返回的说明 */
+  skippedInfo?: any;
 };
 
-export default function ScanOverlay({ open, phase, progress, errorMsg, totalUniversities, lastScan, onConfirm, onClose, readonly = false, snapshotNote }: Props) {
+export default function ScanOverlay({ open, phase, progress, errorMsg, totalUniversities, lastScan, onConfirm, onClose, readonly = false, snapshotNote, skippedInfo }: Props) {
   if (!open) return null;
   const cannotClose = phase === 'running';
   const total = progress?.total || totalUniversities || 0;
@@ -42,7 +44,7 @@ export default function ScanOverlay({ open, phase, progress, errorMsg, totalUniv
             </p>
             <ul className="modal-points">
               <li><ShieldCheck size={17} /><span><b>当前数据</b>　扫描 #{lastScan?.id ?? '—'} · {fmtInt(lastScan?.succeeded ?? 0)} 所成功 / {fmtInt(lastScan?.failed ?? 0)} 所失败 · 完成于 {lastScan?.finished_at ? fmtDateTime(lastScan.finished_at) : '—'}</span></li>
-              <li><Clock3 size={17} /><span><b>如何更新</b>　在本地运行 <code>python -m app.scanner</code> 重新采集，再执行 <code>npm run publish &amp;&amp; npm run deploy</code> 发布新快照。</span></li>
+              <li><Clock3 size={17} /><span><b>如何更新</b>　每日定时任务在本地运行 <code>python -m app.scanner --daily</code> 采集，再执行 <code>cd cloudflare &amp;&amp; npm run publish</code> 发布当日快照；已有历史日期可在顶部「时间机器」回放。</span></li>
               <li><RefreshCw size={17} /><span><b>本机可用</b>　在本地启动 FastAPI 后端（<code>start.bat</code>）即可使用“重新扫描”实时采集 {fmtInt(totalUniversities)} 所高校。</span></li>
             </ul>
             {lastScan && (
@@ -76,8 +78,30 @@ export default function ScanOverlay({ open, phase, progress, errorMsg, totalUniv
             )}
             <div className="modal-actions">
               <button className="btn btn-ghost" onClick={onClose}>取消</button>
-              <button className="btn btn-dark" onClick={onConfirm}>
+              <button className="btn btn-dark" onClick={() => onConfirm()}>
                 <RefreshCw size={15} /> 开始扫描
+              </button>
+            </div>
+          </>
+        )}
+
+        {phase === 'skipped' && (
+          <>
+            <div className="modal-icon ok"><CheckCircle2 size={30} /></div>
+            <div className="modal-kicker">ALREADY UP TO DATE</div>
+            <h2 className="modal-title">今天已经更新过了</h2>
+            <p className="modal-lead">
+              {skippedInfo?.message || '当天已有观测快照，默认不重复采集。'}
+            </p>
+            <ul className="modal-points">
+              <li><ShieldCheck size={17} /><span><b>观测日期</b>　{skippedInfo?.date || '今天'}（GMT+8 自然日）· 扫描 #{skippedInfo?.scan_id ?? '—'}</span></li>
+              <li><Clock3 size={17} /><span><b>历史回放</b>　顶部「时间机器」可切换任意已有日期，无需重复扫描。</span></li>
+              <li><RefreshCw size={17} /><span><b>强制刷新</b>　如需用此刻的证书状态覆盖今天的快照，可显式选择强制重扫。</span></li>
+            </ul>
+            <div className="modal-actions">
+              <button className="btn btn-ghost" onClick={onClose}>知道了</button>
+              <button className="btn btn-dark" onClick={() => onConfirm(true)}>
+                <RefreshCw size={15} /> 仍然强制重扫
               </button>
             </div>
           </>

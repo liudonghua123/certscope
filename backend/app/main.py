@@ -1,4 +1,8 @@
-"""FastAPI 入口：仅提供 JSON API；生产模式下可顺带托管已构建的前端静态文件。"""
+"""FastAPI 入口：仅提供 JSON API；生产模式下可顺带托管已构建的前端静态文件。
+
+所有数据接口都接受 ``?date=YYYY-MM-DD``（GMT+8 自然日）以回放历史观测快照，
+不带 date 时展示最新一次完成的扫描。``/api/snapshots`` 列出可回溯的日期。
+"""
 from __future__ import annotations
 
 import csv
@@ -12,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import analytics
 from .config import API_TITLE, API_VERSION
-from .db import get_conn, init_db, latest_scan
+from .db import get_conn, init_db, latest_scan, snapshot_payload, today
 from .scanner import is_scan_running, start_scan_background
 
 app = FastAPI(title=API_TITLE, version=API_VERSION, docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
@@ -32,39 +36,53 @@ def _startup() -> None:
     init_db()
 
 
+def _dataset(date: str = "") -> tuple[dict | None, list[dict]]:
+    """按观测日期加载数据集；日期不存在时返回 404。"""
+    try:
+        return analytics.load_dataset(date or None)
+    except analytics.UnknownDate as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.get("/api/health")
-def health() -> dict:
-    scan, rows = analytics.load_dataset()
+def health(date: str = "") -> dict:
+    scan, rows = _dataset(date)
     return {"ok": True, "version": API_VERSION, "has_data": scan is not None, "universities": len(rows)}
 
 
+@app.get("/api/snapshots")
+def snapshots() -> dict:
+    """时间机器：可用的观测日期（按 GMT+8 自然日倒序）。"""
+    return analytics.build_snapshots()
+
+
 @app.get("/api/meta")
-def meta() -> dict:
-    scan, rows = analytics.load_dataset()
+def meta(date: str = "") -> dict:
+    scan, rows = _dataset(date)
     return analytics.build_meta(scan, rows)
 
 
 @app.get("/api/overview")
-def overview() -> dict:
-    scan, rows = analytics.load_dataset()
+def overview(date: str = "") -> dict:
+    scan, rows = _dataset(date)
     return analytics.build_overview(scan, rows)
 
 
 @app.get("/api/insights")
-def insights() -> dict:
-    scan, rows = analytics.load_dataset()
+def insights(date: str = "") -> dict:
+    scan, rows = _dataset(date)
     return analytics.build_insights(rows, scan)
 
 
 @app.get("/api/sans")
-def sans() -> dict:
-    scan, rows = analytics.load_dataset()
+def sans(date: str = "") -> dict:
+    scan, rows = _dataset(date)
     return analytics.build_san_analytics(rows)
 
 
 @app.get("/api/providers")
-def providers() -> dict:
-    scan, rows = analytics.load_dataset()
+def providers(date: str = "") -> dict:
+    scan, rows = _dataset(date)
     return {"scan": scan and {"id": scan["id"], "finished_at": scan["finished_at"]}, "providers": analytics.build_provider_stats(rows)}
 
 
@@ -82,10 +100,11 @@ def universities(
     flag: str = "",
     sort: str = "id",
     order: str = "",
+    date: str = "",
     page: int = Query(1, ge=1),
     page_size: int = Query(15, ge=1, le=100),
 ) -> dict:
-    scan, rows = analytics.load_dataset()
+    scan, rows = _dataset(date)
     if scan is None:
         return {"total": 0, "page": page, "page_size": page_size, "pages": 1, "items": [], "empty": True}
     params = {
@@ -97,8 +116,11 @@ def universities(
 
 
 @app.get("/api/universities/{uid}")
-def university_detail(uid: int) -> dict:
-    detail = analytics.get_university_detail(uid)
+def university_detail(uid: int, date: str = "") -> dict:
+    try:
+        detail = analytics.get_university_detail(uid, date or None)
+    except analytics.UnknownDate as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     if detail is None:
         raise HTTPException(status_code=404, detail="未找到该高校或尚未完成扫描")
     return detail
@@ -123,9 +145,9 @@ EXPORT_COLUMNS = [
 def export_csv(
     search: str = "", province: str = "", city: str = "", tier: str = "", category: str = "",
     cert_type: str = "", provider: str = "", validation: str = "", status: str = "ok",
-    flag: str = "", sort: str = "id", order: str = "",
+    flag: str = "", sort: str = "id", order: str = "", date: str = "",
 ):
-    scan, rows = analytics.load_dataset()
+    scan, rows = _dataset(date)
     if scan is None:
         raise HTTPException(status_code=404, detail="暂无扫描数据")
     base = {
@@ -164,9 +186,13 @@ def scan_status() -> dict:
     conn = get_conn()
     try:
         row = latest_scan(conn)
+        snaps = snapshot_payload(conn)
         running = is_scan_running()
         if row is None:
-            return {"running": running, "status": "idle", "done": 0, "total": 0, "percent": 0}
+            return {
+                "running": running, "status": "idle", "done": 0, "total": 0, "percent": 0,
+                "readonly": False, "snapshots": snaps,
+            }
         total = row["total"] or 0
         done = row["done"] or 0
         status = row["status"]
@@ -180,40 +206,40 @@ def scan_status() -> dict:
             "succeeded": row["succeeded"], "failed": row["failed"],
             "started_at": row["started_at"], "finished_at": row["finished_at"],
             "duration_ms": row["duration_ms"], "message": row["message"], "trigger": row["trigger"],
+            "readonly": False, "snapshots": snaps,
         }
     finally:
         conn.close()
 
 
-@app.post("/api/scan", status_code=202)
-def trigger_scan():
-    started = start_scan_background(trigger="api")
+@app.post("/api/scan")
+def trigger_scan(force: bool = False):
+    """发起扫描；默认当天已有完成快照时跳过（``force=true`` 可强制重扫）。"""
+    conn = get_conn()
+    try:
+        snaps = snapshot_payload(conn)
+    finally:
+        conn.close()
+    if snaps["updated_today"] and not force:
+        return JSONResponse(status_code=200, content={
+            "started": False,
+            "skipped": True,
+            "reason": "already_scanned_today",
+            "date": today(),
+            "scan_id": next((s["scan_id"] for s in snaps["dates"] if s["date"] == today()), None),
+            "message": f"今天（{today()}）已完成一次观测，默认不重复采集；如需刷新请强制重扫。",
+        })
+    started = start_scan_background(trigger="daily" if not force else "api-force")
     if not started:
         raise HTTPException(status_code=409, detail="已有扫描任务在运行，请等待完成")
     return JSONResponse(status_code=202, content={"started": True, "message": "扫描已在后台启动"})
 
 
 @app.get("/api/history")
-def history() -> dict:
+def history(date: str = "") -> dict:
     conn = get_conn()
     try:
-        scans = conn.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 20").fetchall()
-        out = []
-        for s in scans:
-            counts = {r["cert_type"]: r["c"] for r in conn.execute(
-                "SELECT cert_type, COUNT(*) AS c FROM results WHERE scan_id=? AND status='ok' GROUP BY cert_type", (s["id"],)
-            ).fetchall()}
-            ok = s["succeeded"] or 0
-            out.append({
-                "id": s["id"], "started_at": s["started_at"], "finished_at": s["finished_at"],
-                "status": s["status"], "trigger": s["trigger"], "total": s["total"],
-                "succeeded": s["succeeded"], "failed": s["failed"], "duration_ms": s["duration_ms"],
-                "commercial": counts.get("commercial", 0), "free": counts.get("free", 0),
-                "other": counts.get("other", 0) + counts.get("self_signed", 0),
-                "commercial_rate": analytics.pct(counts.get("commercial", 0), ok),
-                "free_rate": analytics.pct(counts.get("free", 0), ok),
-            })
-        return {"history": out}
+        return analytics.build_history(conn, date or None)
     finally:
         conn.close()
 

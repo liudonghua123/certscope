@@ -5,6 +5,7 @@
 
 命令行：
     python -m app.scanner            # 全量扫描
+    python -m app.scanner --daily    # 幂等每日扫描：当天已有观测快照则跳过（供定时任务调用）
     python -m app.scanner --limit 10 # 仅扫描前 10 所，用于调试
 """
 from __future__ import annotations
@@ -33,7 +34,7 @@ from .classifier import (
     strip_wildcard,
 )
 from .config import SCAN_TIMEOUT, SCAN_WORKERS, TARGET_PORT
-from .db import get_conn, init_db
+from .db import get_conn, init_db, snapshot_payload, today
 
 RESULT_COLUMNS = [
     "scan_id", "university_id", "status", "error", "scanned_host", "ip", "tls_version", "tls13", "cipher", "alpn",
@@ -576,6 +577,8 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=None, help="只扫描前 N 所（调试）")
     parser.add_argument("--only", default=None, help="逗号分隔的域名列表")
     parser.add_argument("--init-only", action="store_true", help="仅初始化数据库与高校名单")
+    parser.add_argument("--daily", action="store_true", help="幂等每日扫描：当天（GMT+8）已有完成快照则跳过")
+    parser.add_argument("--force", action="store_true", help="忽略当天已有快照，强制重新采集")
     args = parser.parse_args()
 
     init_db()
@@ -585,8 +588,26 @@ def main() -> None:
         conn.close()
         print(f"已初始化高校名单：{n} 所")
         return
+
+    if args.daily and not args.force:
+        conn = get_conn()
+        try:
+            snaps = snapshot_payload(conn)
+        finally:
+            conn.close()
+        if snaps["updated_today"]:
+            snap = next((s for s in snaps["dates"] if s["date"] == today()), None)
+            print(
+                f"[daily] {today()} 已有观测快照（scan #{snap['scan_id'] if snap else '—'}，"
+                f"{snap['succeeded'] if snap else 0} 成功 / {snap['failed'] if snap else 0} 失败），跳过采集。"
+                "如需刷新请加 --force。",
+                flush=True,
+            )
+            return
+
     only = [s.strip().lower() for s in args.only.split(",") if s.strip()] if args.only else None
-    run_scan(trigger="cli", workers=args.workers, timeout=args.timeout, limit=args.limit, only=only)
+    trigger = "daily" if args.daily else ("cli-force" if args.force else "cli")
+    run_scan(trigger=trigger, workers=args.workers, timeout=args.timeout, limit=args.limit, only=only)
 
 
 if __name__ == "__main__":

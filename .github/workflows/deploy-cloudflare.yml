@@ -8,6 +8,10 @@ on:
       - 'cloudflare/**'
       - '.github/workflows/deploy-cloudflare.yml'
   workflow_dispatch:
+  # 每天 UTC 01:00（北京时间 09:00）同步仓库里最新的每日快照到线上
+  # 采集由本机 `python -m app.daily` 完成并把 seed.sql 推到 main；这里是云端兜底发布
+  schedule:
+    - cron: '0 1 * * *'
 
 concurrency:
   group: cloudflare-deploy

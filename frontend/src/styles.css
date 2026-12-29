@@ -401,6 +401,55 @@ code {
   white-space: nowrap;
 }
 
+/* 时间机器：按天回放历史观测快照 */
+.time-machine {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 5px 9px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.48);
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.time-machine.is-past {
+  border-color: var(--verm);
+  background: rgba(185, 71, 47, 0.07);
+  color: var(--verm-deep);
+}
+
+.time-machine select {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+  max-width: 132px;
+}
+
+.time-machine select:disabled { opacity: 0.6; cursor: wait; }
+
+.tm-latest {
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 0 0 0 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tm-latest:hover { text-decoration: underline; }
+.tm-latest:disabled { opacity: 0.6; cursor: wait; }
+
 .live-tag i {
   width: 6px;
   height: 6px;
@@ -3547,6 +3596,12 @@ code {
   .topbar-inner { height: 56px; padding: 0 14px; }
   .page { padding: 0 14px 28px; }
   .brand-text em { display: none; }
+  .time-machine { padding: 3px 4px; gap: 4px; }
+  .time-machine select { max-width: 88px; font-size: 10px; }
+  .time-machine svg { display: none; }
+  .tm-latest { font-size: 9.5px; padding-left: 4px; }
+  .topbar-right { gap: 7px; }
+  .topbar-right .btn-sm { padding: 6px 8px; font-size: 11px; }
   .title-main { font-size: clamp(44px, 14vw, 64px); white-space: normal; }
   .title-kicker { font-size: 21px; letter-spacing: 0.1em; }
   .masthead-lead { font-size: 14.5px; line-height: 1.85; }

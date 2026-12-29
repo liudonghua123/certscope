@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from .classifier import expiry_bucket, parse_dt, registrable_domain, validity_bucket
-from .db import get_conn, latest_scan, load_latest_rows
+from .db import get_conn, latest_scan, load_latest_rows, scan_for_date, snapshot_payload
 
 TIER_ORDER = ["985", "211", "双一流", "其他本科", "港澳台"]
 TYPE_ORDER = ["commercial", "free", "other", "self_signed"]
@@ -174,17 +174,71 @@ def serialize_row(row, now: datetime) -> dict:
     }
 
 
-def load_dataset() -> tuple[dict | None, list[dict]]:
+class UnknownDate(ValueError):
+    """请求的观测日期不存在。"""
+
+
+def dataset_context(date: str | None = None) -> tuple[dict | None, list[dict], datetime]:
+    """解析观测日期，返回 (scan, rows, as_of)。
+
+    date 为空 → 最新一次完成扫描；指定日期 → 当日快照。
+    两种情况的 as_of 都取「该次扫描完成时刻」：days_left / 到期分桶等相对指标固定在那一次
+    观测的瞬间，不随访问时间漂移，也让本地 FastAPI 与线上发布的快照逐字段一致。
+    """
     conn = get_conn()
     try:
-        scan, raw = load_latest_rows(conn)
+        if date:
+            snap = scan_for_date(conn, date)
+            if snap is None:
+                raise UnknownDate(f"没有 {date} 的观测快照")
+            scan, raw = load_latest_rows(conn, snap["scan_id"])
+        else:
+            scan, raw = load_latest_rows(conn)
+        as_of = (parse_dt(scan["finished_at"]) if scan else None) or datetime.now(timezone.utc)
         if scan is None:
-            return None, []
-        now = datetime.now(timezone.utc)
-        rows = [serialize_row(r, now) for r in raw]
-        return dict(scan), rows
+            return None, [], as_of
+        rows = [serialize_row(r, as_of) for r in raw]
+        return dict(scan), rows, as_of
     finally:
         conn.close()
+
+
+def load_dataset(date: str | None = None) -> tuple[dict | None, list[dict]]:
+    """兼容旧签名：(scan, rows)。带 date 时为历史快照。"""
+    scan, rows, _ = dataset_context(date)
+    return scan, rows
+
+
+def build_snapshots() -> dict:
+    conn = get_conn()
+    try:
+        return snapshot_payload(conn)
+    finally:
+        conn.close()
+
+
+def build_history(conn, upto_date: str | None = None) -> dict:
+    """与 /api/history 同口径的历次扫描记录；upto_date 时只显示该日及之前的批次。"""
+    from .db import local_date
+    scans = conn.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 60").fetchall()
+    out = []
+    for s in scans:
+        if upto_date and (local_date(s["finished_at"]) or "9999") > upto_date:
+            continue
+        counts = {r["cert_type"]: r["c"] for r in conn.execute(
+            "SELECT cert_type, COUNT(*) AS c FROM results WHERE scan_id=? AND status='ok' GROUP BY cert_type", (s["id"],)
+        ).fetchall()}
+        ok = s["succeeded"] or 0
+        out.append({
+            "id": s["id"], "started_at": s["started_at"], "finished_at": s["finished_at"],
+            "status": s["status"], "trigger": s["trigger"], "total": s["total"],
+            "succeeded": s["succeeded"], "failed": s["failed"], "duration_ms": s["duration_ms"],
+            "commercial": counts.get("commercial", 0), "free": counts.get("free", 0),
+            "other": counts.get("other", 0) + counts.get("self_signed", 0),
+            "commercial_rate": pct(counts.get("commercial", 0), ok),
+            "free_rate": pct(counts.get("free", 0), ok),
+        })
+    return {"history": out[:20]}
 
 
 def _tier_sort_key(tier: str) -> tuple[int, str]:
@@ -405,7 +459,8 @@ def build_overview(scan: dict | None, rows: list[dict]) -> dict:
 
     return {
         "empty": False,
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        # 切片生成时刻 == 该次扫描完成时刻，历史快照回放时固定不变（线上/本地口径一致）
+        "generated_at": (parse_dt(scan["finished_at"]) or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
         "scan": {
             "id": scan["id"], "started_at": scan["started_at"], "finished_at": scan["finished_at"],
             "duration_ms": scan["duration_ms"], "trigger": scan["trigger"],
@@ -589,13 +644,21 @@ def query_universities(rows: list[dict], params: dict) -> dict:
     }
 
 
-def get_university_detail(uid: int) -> dict | None:
+def get_university_detail(uid: int, date: str | None = None) -> dict | None:
     conn = get_conn()
     try:
-        scan, raw = load_latest_rows(conn)
+        if date:
+            snap = scan_for_date(conn, date)
+            if snap is None:
+                raise UnknownDate(f"没有 {date} 的观测快照")
+            scan, raw = load_latest_rows(conn, snap["scan_id"])
+            now = parse_dt(scan["finished_at"]) if scan else None
+            now = now or datetime.now(timezone.utc)
+        else:
+            scan, raw = load_latest_rows(conn)
+        now = (parse_dt(scan["finished_at"]) if scan else None) or datetime.now(timezone.utc)
         if scan is None:
             return None
-        now = datetime.now(timezone.utc)
         rows = [serialize_row(r, now) for r in raw]
         row = next((r for r in rows if r["id"] == uid), None)
         if row is None:
@@ -608,10 +671,10 @@ def get_university_detail(uid: int) -> dict | None:
             """
             SELECT s.id AS scan_id, s.finished_at, r.provider, r.cert_type, r.validation, r.valid_to, r.status, r.trusted
             FROM results r JOIN scans s ON s.id = r.scan_id
-            WHERE r.university_id = ? AND s.status = 'completed'
+            WHERE r.university_id = ? AND s.status = 'completed' AND s.id <= ?
             ORDER BY s.id DESC LIMIT 12
             """,
-            (uid,),
+            (uid, scan["id"]),
         ).fetchall()
         for h in hist_rows:
             vt = parse_dt(h["valid_to"]) if h["valid_to"] else None
