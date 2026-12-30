@@ -92,6 +92,18 @@ npm run dev                                      # http://127.0.0.1:8787 ，静�
 
 `wrangler dev` 会自动重建 `src/*.ts` 并监视 `../frontend/dist`，改完前端重新 `npm run build` 即可刷新。
 
+## 自定义域名（中国大陆访问）
+
+`*.workers.dev` 在国内存在 DNS 污染，直连常超时。已绑定自有域名 <https://certscope.iman.us.ci>，配置分两半：
+
+| 位置 | 配置 |
+| --- | --- |
+| Cloudflare DNS（zone `iman.us.ci`） | `CNAME` `certscope` → `www.shopify.com`，代理状态 **仅 DNS（DNS only）**，TTL Auto |
+| Workers 路由（zone `iman.us.ci`） | `certscope.iman.us.ci/*` → script `certscope`（已写入 `wrangler.jsonc` 的 `routes`） |
+
+DNS only 让国内解析到可达的 Cloudflare 边缘 IP；请求到达边缘后按 `Host` 命中 Worker 路由并交给 `certscope`，因此不需要经过 `workers.dev`。验证方式：`curl --resolve certscope.iman.us.ci:443:<边缘IP> https://certscope.iman.us.ci/api/snapshots`，或用国内 DoH（阿里 `dns.alidns.com/resolve`、腾讯 `doh.pub/dns-query`）确认 `CNAME → www.shopify.com`。
+注意：DNS 记录需在 Cloudflare 面板手动创建（wrangler 的 OAuth token 无 DNS 写权限），`routes` 则可由 `wrangler deploy` 自动维护；新建记录后本地递归 DNS 的 NXDOMAIN 负缓存可能需等待过期。
+
 ## 端点对照
 
 | 路由 | 本地 FastAPI | Cloudflare Worker |

@@ -11,7 +11,7 @@
 | 本地 / 自托管 | FastAPI + SQLite（`backend/`） | 浏览 + **实时重新扫描** + 导出 |
 | Cloudflare | Workers + D1 + Workers Assets（`cloudflare/`） | 浏览 + 导出；数据为发布时刻的**只读快照**，线上不握手 |
 
-> 线上地址（Cloudflare Workers，只读快照）：<https://certscope.liudonghua.workers.dev>  
+> 线上地址（Cloudflare Workers，只读快照）：<https://certscope.iman.us.ci>（自有域名，中国大陆可访问） · <https://certscope.liudonghua.workers.dev>  
 > 仓库：<https://github.com/liudonghua123/certscope>
 
 ![总览](docs/screenshot-full.png)
@@ -208,9 +208,9 @@ Cloudflare 版本覆盖除 `POST /api/scan`、`/api/docs` 之外的全部路由�
 
 **架构**：一个名为 `certscope` 的 Worker 同时托管前端静态资源（Workers Assets）与 `/api/*`（D1）。
 
-已部署实例：<https://certscope.liudonghua.workers.dev>（D1 库 `certscope`，区域 APAC）。
+已部署实例：<https://certscope.iman.us.ci>（自有域名，中国大陆可访问）· <https://certscope.liudonghua.workers.dev>（D1 库 `certscope`，区域 APAC）。
 
-> 提示：`*.workers.dev` 在中国大陆网络下存在 DNS 污染，直连往往超时；绑定自有域名（`wrangler.jsonc` 的 `routes`）或在可正常访问 `workers.dev` 的网络下打开即可。
+> 提示：`*.workers.dev` 在中国大陆网络下存在 DNS 污染（实测被解析到 `128.242.245.125` 等无关 IP），直连往往超时。已按「自有域名 + Worker 路由」方案绑定 `certscope.iman.us.ci`：在 Cloudflare DNS 添加 `CNAME certscope → www.shopify.com`、代理状态设为**仅 DNS**，并在 Worker 路由加 `certscope.iman.us.ci/*`（写入 `wrangler.jsonc` 的 `routes`，保证每次 `wrangler deploy` 都保留）。请求由 Cloudflare 边缘按主机名转给 Worker，国内可直连；刚添加完若本地递归 DNS 仍缓存 NXDOMAIN，等负缓存过期或换用 DoH / 公共 DNS 即可。
 
 ```
 浏览器 ──► Worker

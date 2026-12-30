@@ -7,6 +7,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
+  // 自有域名（中国大陆可访问）：DNS 里 CNAME certscope.iman.us.ci -> www.shopify.com，代理状态「仅 DNS」；
+  // 下面这条 Worker 路由让 Cloudflare 边缘按主机名把请求交给本 Worker，无需经过被污染的 workers.dev。
+  "routes": ["certscope.iman.us.ci/*"],
   "assets": {
     "directory": "../frontend/dist",
     "binding": "ASSETS",
