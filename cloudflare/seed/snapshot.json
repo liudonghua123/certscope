@@ -1,14 +1,14 @@
 {
-  "generated_at": "2027-01-01T01:11:11+00:00",
-  "date": "2027-01-01",
-  "scan_id": 4,
-  "scan_started_at": "2027-01-01T01:09:58+00:00",
-  "scan_finished_at": "2027-01-01T01:11:10+00:00",
+  "generated_at": "2027-01-02T01:17:10+00:00",
+  "date": "2027-01-02",
+  "scan_id": 5,
+  "scan_started_at": "2027-01-02T01:15:38+00:00",
+  "scan_finished_at": "2027-01-02T01:17:09+00:00",
   "total": 481,
   "succeeded": 473,
   "failed": 8,
-  "duration_ms": 72566,
+  "duration_ms": 91056,
   "rows": 481,
   "details": 481,
-  "source": "sqlite:4"
+  "source": "sqlite:5"
 }
